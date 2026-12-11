@@ -1,0 +1,14 @@
+# Driver Bolt para conectar ao Memgraph e executar queries Cypher
+neo4j>=5.20.0
+
+# Validação de dados estruturados e leitura do arquivo .env
+pydantic>=2.7.0
+python-dotenv>=1.0.1
+
+# Orquestração GraphRAG (LangGraph) e integração com Google Gemini
+langgraph>=0.2.0
+langchain-core>=0.3.0
+langchain-google-genai>=2.0.0
+
+# Interface web para demonstração ao vivo
+streamlit>=1.38.0
