@@ -46,7 +46,7 @@ def get_llm():
         from langchain_google_genai import ChatGoogleGenerativeAI
 
         return ChatGoogleGenerativeAI(
-            model=os.getenv("LLM_MODEL", "gemini-2.5-flash").strip(),
+            model=os.getenv("LLM_MODEL", "gemini-3.5-flash-lite").strip(),
             google_api_key=api_key,
             temperature=0.1,  # Temperatura baixa para reduzir criatividade/alucinação
         )
@@ -132,7 +132,8 @@ def extract_context(query: str) -> ScenarioContext:
     )
     try:
         return llm.with_structured_output(ScenarioContext).invoke(prompt)
-    except Exception:
+    except Exception as exc:
+        print(f"[AVISO] Falha na extração via Gemini ({exc}); usando fallback por palavras-chave.")
         return _extract_by_keywords(query)
 
 
@@ -168,7 +169,7 @@ RETURN p.ordem AS ordem,
        collect(DISTINCT {recurso: r.nome, tipo: r.tipo}) AS requisitos,
        collect(DISTINCT {substituto: sub.nome, alvo: r.nome, condicao: s.condicao}) AS substituicoes,
        collect(DISTINCT {codigo: al.codigo, descricao: al.descricao, severidade: al.severidade}) AS alertas
-ORDER BY p.ordem ASC, t.nome ASC;
+ORDER BY ordem ASC, tecnica ASC;
 """
 
 # Busca proibições explícitas (toxicidade, fluidos proibidos, riscos do ambiente)
@@ -309,10 +310,16 @@ def _node_synthesize(state: SurvivalState) -> Dict[str, Any]:
         "Você é um Sistema Especialista de Apoio à Sobrevivência baseado no manual FM 21-76.\n"
         "REGRAS ESTRITAS:\n"
         "1. Use EXCLUSIVAMENTE os fatos, prioridades, técnicas, alertas e contraindicações do subgrafo JSON.\n"
-        "2. NÃO invente plantas, técnicas ou recomendações fora do subgrafo.\n"
-        "3. Organize a resposta em: (a) Ordem de Prioridades, (b) Plano de Ação usando o inventário/substituições, "
-        "(c) Alertas Críticos e Contraindicações.\n"
-        "4. Cite as referências de capítulo/página presentes no subgrafo."
+        "2. NÃO invente plantas, técnicas, tratamentos ou recomendações fora do subgrafo.\n"
+        "3. Se a pergunta do usuário estiver fora do domínio de sobrevivência OU exigir uma informação/técnica "
+        "que NÃO existe no subgrafo (ex.: picada de cobra, fratura, navegação por estrelas, receita, etc.), "
+        "responda claramente que NÃO consegue responder porque essa informação não consta no subgrafo recuperado "
+        "do Memgraph, indicando exatamente o que faltou na base.\n"
+        "4. Se apenas parte da pergunta estiver coberta pelo subgrafo, avise explicitamente o que não consta no "
+        "subgrafo e responda somente a parte coberta.\n"
+        "5. Quando a pergunta for respondível pelo subgrafo, organize em: (a) Ordem de Prioridades, "
+        "(b) Plano de Ação usando o inventário/substituições, (c) Alertas Críticos e Contraindicações.\n"
+        "6. Cite as referências de capítulo/página presentes no subgrafo."
     )
     user_msg = (
         f"Pergunta do usuário: {state['query']}\n\n"
@@ -321,8 +328,16 @@ def _node_synthesize(state: SurvivalState) -> Dict[str, Any]:
 
     try:
         resp = llm.invoke([("system", system_prompt), ("human", user_msg)])
-        return {"answer": resp.content}
-    except Exception:
+        content = resp.content
+        if isinstance(content, list):
+            content = "\n".join(
+                block["text"] if isinstance(block, dict) and "text" in block else str(block)
+                for block in content
+                if not (isinstance(block, dict) and block.get("type") != "text")
+            )
+        return {"answer": str(content)}
+    except Exception as exc:
+        print(f"[AVISO] Falha na síntese via Gemini ({exc}); usando formatador offline.")
         return {"answer": _format_offline_answer(subgraph)}
 
 
