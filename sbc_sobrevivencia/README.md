@@ -25,8 +25,8 @@ Em cenários de emergência, consultar manuais extensos é inviável e usar LLMs
    - **Etapa 2 — `retrieve`:** Executa 4 consultas **Cypher** determinísticas no Memgraph para recuperar: (a) ordem de prioridades, (b) ameaças do ambiente, (c) técnicas aplicáveis cruzadas com o inventário e substituições possíveis, e (d) contraindicações/alertas de segurança.
    - **Etapa 3 — `synthesize`:** Envia **apenas o subgrafo recuperado** para o Gemini (temperatura `0.1`), instruindo-o a gerar um plano de ação sequencial sem inventar informações fora do grafo e citando os capítulos do manual.
 
-4. **Interface Auditável para Demonstração (`src/app.py`):**
-   - Construída em **Streamlit**, exibe lado a lado o plano de ação final, o contexto extraído, os alertas de contraindicação e um painel expansível com as **queries Cypher exatas** e o **subgrafo JSON** retornado pelo Memgraph.
+4. **Interface Auditável no Terminal (`src/app.py`):**
+   - Construída em Python puro (CLI), funciona tanto em **modo interativo** (digitando situações ou escolhendo exemplos `1`–`4`) quanto por **argumentos de linha de comando**, exibindo o plano de ação final, o contexto extraído, os alertas de contraindicação e, opcionalmente, as **queries Cypher exatas** e o **subgrafo JSON** retornado pelo Memgraph.
 
 ```text
 Pergunta em Linguagem Natural
@@ -82,9 +82,9 @@ O grafo carregado no Memgraph a partir de `data/survival_kg.json` possui **63 n�
 
 ```text
 sbc_sobrevivencia/
-├── docker-compose.yml          # Sobe o Memgraph + Memgraph Lab e o container da aplicação
-├── Dockerfile                  # Ambiente Python 3.11 para o pipeline e Streamlit
-├── requirements.txt            # Dependências enxutas (neo4j, langgraph, gemini, streamlit)
+├── docker-compose.yml          # Sobe o Memgraph e o container da aplicação CLI
+├── Dockerfile                  # Ambiente Python 3.11 para o pipeline via terminal
+├── requirements.txt            # Dependências enxutas (neo4j, langgraph, gemini)
 ├── .env.example                # Modelo de configuração de variáveis de ambiente
 ├── data/
 │   ├── kg_schema.md            # Documentação detalhada dos labels, propriedades e relações
@@ -93,7 +93,7 @@ sbc_sobrevivencia/
 │   └── load_memgraph.py        # Script reprodutível de carga do grafo no Memgraph
 └── src/
     ├── graphrag.py             # Pipeline completo: Extrator + Cypher/Memgraph + LangGraph + Gemini
-    └── app.py                  # Interface Streamlit para demonstração ao vivo
+    └── app.py                  # Interface de linha de comando (CLI) para demonstração no terminal
 ```
 
 ---
@@ -108,21 +108,34 @@ Copy-Item .env.example .env
 - Para usar o **Google Gemini**, defina `LLM_PROVIDER=gemini` e cole sua chave em `GOOGLE_API_KEY=...` (gerada gratuitamente em https://aistudio.google.com/api-keys).
 - Para testar sem chave de API, defina `LLM_PROVIDER=offline` (o sistema continua executando todas as queries no Memgraph e gera o plano determinístico).
 
-### Passo 2 — Subir o Memgraph e a Aplicação
+### Passo 2 — Subir o Memgraph e construir a imagem da Aplicação
 ```powershell
-docker compose --profile full up -d --build
+docker compose up -d memgraph
+docker compose --profile full build app
 ```
 
 ### Passo 3 — Carregar o Knowledge Graph no Memgraph
 ```powershell
-docker exec -it sbc_sobrevivencia_app python scripts/load_memgraph.py
+docker compose --profile full run --rm app python scripts/load_memgraph.py
 ```
 Saída esperada:
 ```text
 Grafo carregado no Memgraph com sucesso: 63 nos e 95 relacoes.
 ```
 
-### Passo 4 — Acessar as Interfaces
-- **Aplicação Streamlit (Demo ao vivo):** http://localhost:8501
-- **Memgraph Lab (Visualização interativa do grafo):** http://localhost:3000
+### Passo 4 — Executar no Terminal (CLI)
+- **Modo interativo (via Docker):**
+```powershell
+docker compose --profile full run --rm app
+```
+- **Consulta direta por argumento (via Docker):**
+```powershell
+docker compose --profile full run --rm app python src/app.py "Estou no deserto com um poncho e plástico transparente."
+docker compose --profile full run --rm app python src/app.py --exemplo 1 --cypher
+```
+- **Execução local (sem container da app, com Memgraph rodando):**
+```powershell
+python src/app.py
+```
+- **Memgraph Lab (Opcional — visualização do grafo):** http://localhost:3000
   - No Memgraph Lab, rode `MATCH (n)-[r]->(m) RETURN n, r, m;` para visualizar os 63 nós e 95 arestas.

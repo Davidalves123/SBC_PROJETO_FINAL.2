@@ -1,17 +1,19 @@
 """
-Interface web em Streamlit para demonstração ao vivo do Sistema Especialista.
+Interface de linha de comando (CLI) para demonstração do Sistema Especialista.
 
-Permite digitar um cenário de emergência em linguagem natural e visualizar:
+Permite informar um cenário de emergência em linguagem natural (modo interativo
+ou via argumento no terminal) e visualizar:
   - O plano de ação auditável gerado a partir do Knowledge Graph;
   - O contexto extraído (ambiente, inventário e ferimentos);
   - As contraindicações de segurança recuperadas do grafo;
-  - As queries Cypher executadas e o subgrafo JSON completo.
+  - Opcionalmente, as queries Cypher executadas e o subgrafo JSON completo.
 """
 
+import argparse
+import json
 import os
 import sys
 from pathlib import Path
-import streamlit as st
 
 # Garante que a pasta raiz do projeto esteja no sys.path para importar `src.graphrag`
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -20,82 +22,199 @@ if str(ROOT_DIR) not in sys.path:
 
 from src.graphrag import run_query  # noqa: E402
 
-# Configuração básica da página Streamlit
-st.set_page_config(
-    page_title="Sistema Especialista de Sobrevivência (KG + GraphRAG)",
-    page_icon="🧭",
-    layout="wide",
-)
-
-st.title("🧭 Sistema Especialista de Apoio à Sobrevivência")
-st.caption("Knowledge Graph (Memgraph / Cypher) + GraphRAG (LangGraph) + FM 21-76")
-
-# Barra lateral: mostra configuração ativa e botões com cenários prontos para demo
-with st.sidebar:
-    st.header("Configuração Atual")
-    provider = os.getenv("LLM_PROVIDER", "offline").upper()
-    memgraph_uri = os.getenv("MEMGRAPH_URI", "bolt://localhost:7687")
-    st.info(f"**LLM Provider:** `{provider}`\n\n**Memgraph:** `{memgraph_uri}`")
-
-    st.markdown("---")
-    st.subheader("Cenários de Exemplo")
-    exemplos = [
-        "Estou perdido sob frio intenso, disponho de um canivete e uma garrafa plástica vazia; o que priorizar e o que posso consumir?",
-        "Estou no deserto com um poncho e plástico transparente. Como evitar insolação e conseguir água?",
-        "Estou na selva tropical com um canivete e corda. Posso comer cogumelos ou beber água do rio direto?",
-        "Estou em alto mar em uma balsa, sem água doce. Posso beber água do mar ou urina?",
-    ]
-    for i, texto_ex in enumerate(exemplos, start=1):
-        if st.button(f"Exemplo {i}", key=f"ex_{i}", use_container_width=True):
-            st.session_state["query_input"] = texto_ex
-
-# Campo de texto principal para entrada em linguagem natural
-query = st.text_area(
-    "Descreva sua situação de emergência (ambiente, inventário disponível e dúvidas):",
-    value=st.session_state.get(
-        "query_input",
+EXEMPLOS = [
+    (
+        "Frio intenso com canivete e garrafa plástica",
         "Estou perdido sob frio intenso, disponho de um canivete e uma garrafa plástica vazia; o que priorizar e o que posso consumir?",
     ),
-    height=100,
-)
+    (
+        "Deserto com poncho e plástico transparente",
+        "Estou no deserto com um poncho e plástico transparente. Como evitar insolação e conseguir água?",
+    ),
+    (
+        "Selva tropical com canivete e corda",
+        "Estou na selva tropical com um canivete e corda. Posso comer cogumelos ou beber água do rio direto?",
+    ),
+    (
+        "Alto mar em balsa sem água doce",
+        "Estou em alto mar em uma balsa, sem água doce. Posso beber água do mar ou urina?",
+    ),
+]
 
-# Execução do pipeline GraphRAG ao clicar no botão
-if st.button("Analisar Cenário no Grafo", type="primary"):
-    if not query.strip():
-        st.warning("Digite uma descrição do cenário antes de analisar.")
-    else:
-        with st.spinner("Extraindo contexto, consultando Memgraph e gerando plano de ação..."):
+SEPARADOR = "=" * 72
+SUBSEPARADOR = "-" * 72
+
+
+def imprimir_cabecalho() -> None:
+    provider = os.getenv("LLM_PROVIDER", "offline").upper()
+    memgraph_uri = os.getenv("MEMGRAPH_URI", "bolt://localhost:7687")
+    print(SEPARADOR)
+    print("  Sistema Especialista de Apoio à Sobrevivência (KG + GraphRAG)")
+    print("  Knowledge Graph (Memgraph / Cypher) + LangGraph + FM 21-76")
+    print(f"  LLM Provider: {provider} | Memgraph: {memgraph_uri}")
+    print(SEPARADOR)
+
+
+def imprimir_exemplos() -> None:
+    print("\nCenários de exemplo (digite o número para testar):")
+    for idx, (titulo, _) in enumerate(EXEMPLOS, start=1):
+        print(f"  [{idx}] {titulo}")
+    print("  Digite sua própria situação em linguagem natural ou 'sair' para encerrar.\n")
+
+
+def exibir_auditoria(subgraph: dict, mostrar_cypher: bool, mostrar_json: bool) -> None:
+    if mostrar_cypher:
+        print(f"\n{SUBSEPARADOR}")
+        print("QUERIES CYPHER EXECUTADAS NO MEMGRAPH")
+        print(SUBSEPARADOR)
+        for i, q_cypher in enumerate(subgraph.get("cypher_executadas", []), start=1):
+            print(f"\n-- Query {i}:")
+            print(q_cypher)
+
+    if mostrar_json:
+        print(f"\n{SUBSEPARADOR}")
+        print("SUBGRAFO JSON RETORNADO")
+        print(SUBSEPARADOR)
+        print(json.dumps(subgraph, ensure_ascii=False, indent=2))
+
+
+def analisar_cenario(
+    query: str,
+    mostrar_cypher: bool = False,
+    mostrar_json: bool = False,
+    perguntar_auditoria: bool = False,
+) -> None:
+    print(f"\nConsultando cenário: {query}")
+    print("Extraindo contexto, consultando Memgraph e gerando plano de ação...\n")
+
+    try:
+        result = run_query(query)
+        ctx = result["context"]
+        subgraph = result["subgraph"]
+
+        print(SEPARADOR)
+        print("PLANO DE AÇÃO AUDITÁVEL")
+        print(SEPARADOR)
+        print(result["answer"])
+
+        print(f"\n{SUBSEPARADOR}")
+        print("CONTEXTO EXTRAÍDO")
+        print(SUBSEPARADOR)
+        print(json.dumps(ctx.model_dump(), ensure_ascii=False, indent=2))
+
+        contraindicacoes = subgraph.get("contraindicacoes", [])
+        if contraindicacoes:
+            print(f"\n{SUBSEPARADOR}")
+            print("CONTRAINDICAÇÕES RECUPERADAS")
+            print(SUBSEPARADOR)
+            for c in contraindicacoes:
+                print(f"- [PROIBIDO] {c['item_proibido']} ({c['contexto']}): {c['motivo']}")
+
+        if mostrar_cypher or mostrar_json:
+            exibir_auditoria(subgraph, mostrar_cypher, mostrar_json)
+        elif perguntar_auditoria:
             try:
-                result = run_query(query)
-                ctx = result["context"]
-                subgraph = result["subgraph"]
+                resp = input("\nVer queries Cypher e subgrafo JSON? [s/N]: ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                resp = ""
+            if resp in {"s", "sim", "y", "yes"}:
+                exibir_auditoria(subgraph, mostrar_cypher=True, mostrar_json=True)
 
-                # Layout em duas colunas: plano final à esquerda, auditoria do grafo à direita
-                col1, col2 = st.columns([1.2, 1])
+        print(f"\n{SEPARADOR}\n")
 
-                with col1:
-                    st.subheader("📋 Plano de Ação Auditável")
-                    st.markdown(result["answer"])
+    except Exception as exc:
+        print(
+            f"\n[ERRO] Falha ao executar consulta: {exc}\n"
+            "Verifique se o Memgraph está rodando e se o grafo foi carregado:\n"
+            "  python scripts/load_memgraph.py\n"
+            "  (ou via Docker: docker compose --profile full run --rm app python scripts/load_memgraph.py)\n",
+            file=sys.stderr,
+        )
 
-                with col2:
-                    st.subheader("🔍 Contexto Extraído")
-                    st.json(ctx.model_dump())
 
-                    st.subheader("⚠️ Contraindicações Recuperadas")
-                    for c in subgraph.get("contraindicacoes", []):
-                        st.error(f"**{c['item_proibido']}** ({c['contexto']}): {c['motivo']}")
+def modo_interativo(mostrar_cypher: bool, mostrar_json: bool) -> None:
+    imprimir_cabecalho()
+    imprimir_exemplos()
 
-                # Seção expansível para comprovar que a resposta veio de queries Cypher reais
-                with st.expander("🕸️ Subgrafo Completo e Queries Cypher Executadas"):
-                    st.markdown("**Queries Cypher enviadas ao Memgraph:**")
-                    for q_cypher in subgraph.get("cypher_executadas", []):
-                        st.code(q_cypher, language="cypher")
-                    st.markdown("**Subgrafo JSON retornado:**")
-                    st.json(subgraph)
+    while True:
+        try:
+            entrada = input("Situação (ou 1-4 / 'exemplos' / 'sair') > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nEncerrando o sistema.")
+            break
 
-            except Exception as exc:
-                st.error(
-                    f"Erro ao executar consulta: {exc}\n\n"
-                    "Verifique se o Memgraph está rodando e se o grafo foi carregado "
-                    "(`docker exec -it sbc_sobrevivencia_app python scripts/load_memgraph.py`)."
-                )
+        if not entrada:
+            continue
+
+        comando = entrada.lower()
+        if comando in {"sair", "exit", "quit", "q"}:
+            print("Encerrando o sistema.")
+            break
+
+        if comando in {"exemplos", "ajuda", "help"}:
+            imprimir_exemplos()
+            continue
+
+        if entrada.isdigit():
+            indice = int(entrada)
+            if 1 <= indice <= len(EXEMPLOS):
+                query = EXEMPLOS[indice - 1][1]
+            else:
+                print(f"Escolha um número entre 1 e {len(EXEMPLOS)}.\n")
+                continue
+        else:
+            query = entrada
+
+        analisar_cenario(
+            query,
+            mostrar_cypher=mostrar_cypher,
+            mostrar_json=mostrar_json,
+            perguntar_auditoria=not (mostrar_cypher or mostrar_json),
+        )
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Sistema Especialista de Apoio à Sobrevivência (CLI / Terminal)"
+    )
+    parser.add_argument(
+        "query",
+        nargs="?",
+        help="Descrição da situação de emergência em linguagem natural (opcional; sem ela abre o modo interativo).",
+    )
+    parser.add_argument(
+        "-e",
+        "--exemplo",
+        type=int,
+        choices=range(1, len(EXEMPLOS) + 1),
+        help="Executa diretamente um dos cenários de exemplo (1 a 4).",
+    )
+    parser.add_argument(
+        "--cypher",
+        action="store_true",
+        help="Exibe automaticamente as queries Cypher executadas no Memgraph.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Exibe automaticamente o subgrafo JSON retornado pelo Memgraph.",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+
+    if args.exemplo is not None:
+        imprimir_cabecalho()
+        query = EXEMPLOS[args.exemplo - 1][1]
+        analisar_cenario(query, mostrar_cypher=args.cypher, mostrar_json=args.json)
+    elif args.query:
+        imprimir_cabecalho()
+        analisar_cenario(args.query, mostrar_cypher=args.cypher, mostrar_json=args.json)
+    else:
+        modo_interativo(mostrar_cypher=args.cypher, mostrar_json=args.json)
+
+
+if __name__ == "__main__":
+    main()

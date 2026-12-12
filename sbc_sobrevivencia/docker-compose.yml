@@ -1,12 +1,12 @@
-# Orquestração dos containers do projeto (Memgraph + Aplicação Streamlit)
+# Orquestração dos containers do projeto (Memgraph + Aplicação CLI)
 services:
-  # Banco de dados em grafo (Trilha B) + interface visual Memgraph Lab
+  # Banco de dados em grafo (Trilha B) + interface visual Memgraph Lab (opcional)
   memgraph:
     image: memgraph/memgraph-platform:latest
     container_name: sbc_memgraph
     ports:
       - "7687:7687" # Porta Bolt para consultas Cypher via Python
-      - "3000:3000" # Interface visual Memgraph Lab (http://localhost:3000)
+      - "3000:3000" # Interface visual Memgraph Lab (opcional: http://localhost:3000)
       - "7444:7444" # Logs e monitoramento interno do Memgraph
     volumes:
       - memgraph_data:/var/lib/memgraph # Persiste os dados do grafo entre reinícios
@@ -14,14 +14,14 @@ services:
       - MEMGRAPH="--log-level=WARNING"
     restart: unless-stopped
 
-  # Aplicação Python com LangGraph + Streamlit (sobe com `--profile full`)
+  # Aplicação Python com LangGraph via terminal (CLI)
   app:
     build: .
     container_name: sbc_sobrevivencia_app
     depends_on:
       - memgraph
-    ports:
-      - "8501:8501" # Interface web Streamlit (http://localhost:8501)
+    stdin_open: true
+    tty: true
     env_file:
       - path: .env
         required: false # Evita erro se o arquivo .env ainda não existir
@@ -29,7 +29,7 @@ services:
       - MEMGRAPH_URI=bolt://memgraph:7687 # Nome do serviço na rede interna do Docker
     volumes:
       - ./:/app # Espelha o código local no container para facilitar edição
-    command: streamlit run src/app.py --server.port=8501 --server.address=0.0.0.0
+    command: python src/app.py
     profiles:
       - full
 
