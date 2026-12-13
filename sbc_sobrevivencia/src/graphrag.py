@@ -23,7 +23,17 @@ load_dotenv()
 # 1. CONFIGURAÇÃO DO LLM (GEMINI) E CONEXÃO COM O MEMGRAPH
 # ==============================================================================
 
+# Ambientes válidos no grafo (precisam bater exatamente com os nós :Ambiente)
 VALID_ENVIRONMENTS = ["Frio Extremo", "Deserto", "Selva Tropical", "Alto Mar"]
+VALID_NEEDS = [
+    "Primeiros Socorros",
+    "Abrigo Termico",
+    "Fogo",
+    "Agua Potavel",
+    "Sinalizacao",
+    "Alimentacao",
+]
+# Lista de itens conhecidos pelo sistema para orientar o extrator do LLM
 KNOWN_RESOURCES = [
     "Canivete",
     "Garrafa Plastica",
@@ -37,12 +47,15 @@ KNOWN_RESOURCES = [
 ]
 
 
-def get_llm():
+def obter_llm():
     """Retorna o modelo Gemini configurado ou None para usar o modo offline."""
+    # Lê qual provedor está ativo no .env ("gemini" ou "offline")
     provider = os.getenv("LLM_PROVIDER", "offline").strip().lower()
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
 
+    # Só instancia o Gemini se o provedor for "gemini" E existir uma chave válida
     if provider == "gemini" and api_key:
+        # Importação tardia para evitar carregar o SDK do Google se rodar em modo offline
         from langchain_google_genai import ChatGoogleGenerativeAI
 
         return ChatGoogleGenerativeAI(
@@ -55,8 +68,9 @@ def get_llm():
     return None
 
 
-def _get_memgraph_driver():
+def _obter_driver_memgraph():
     """Cria o driver Bolt (protocolo compatível com Memgraph e Neo4j)."""
+    # No Docker, MEMGRAPH_URI aponta para "bolt://memgraph:7687"; localmente, localhost
     uri = os.getenv("MEMGRAPH_URI", "bolt://localhost:7687")
     user = os.getenv("MEMGRAPH_USER", "")
     password = os.getenv("MEMGRAPH_PASSWORD", "")
@@ -83,12 +97,29 @@ class ScenarioContext(BaseModel):
         default=False,
         description="True se houver relato de ferimento, corte ou sangramento.",
     )
+    necessidades_foco: List[
+        Literal[
+            "Primeiros Socorros",
+            "Abrigo Termico",
+            "Fogo",
+            "Agua Potavel",
+            "Sinalizacao",
+            "Alimentacao",
+        ]
+    ] = Field(
+        default_factory=list,
+        description=(
+            "Necessidades específicas perguntadas pelo usuário. "
+            "Deixe lista vazia [] quando a pergunta for geral (ex.: 'o que devo priorizar?')."
+        ),
+    )
 
 
-def _extract_by_keywords(query: str) -> ScenarioContext:
+def _extrair_por_palavras_chave(query: str) -> ScenarioContext:
     """Fallback determinístico por palavras-chave (usado no modo offline ou erro de API)."""
     q = query.lower()
 
+    # Identifica o ambiente procurando termos-chave na pergunta do usuário
     if any(w in q for w in ["frio", "neve", "gelo", "geada", "hipotermia"]):
         ambiente = "Frio Extremo"
     elif any(w in q for w in ["deserto", "calor", "sol", "arido", "árido", "duna"]):
@@ -98,6 +129,7 @@ def _extract_by_keywords(query: str) -> ScenarioContext:
     elif any(w in q for w in ["mar", "oceano", "balsa", "naufragio", "naufrágio"]):
         ambiente = "Alto Mar"
     else:
+        # Valor padrão caso nenhum termo de ambiente seja reconhecido
         ambiente = "Frio Extremo"
 
     # Mapeia sinônimos comuns para os nomes exatos dos nós :Recurso no grafo
@@ -112,29 +144,59 @@ def _extract_by_keywords(query: str) -> ScenarioContext:
         "Plastico Transparente": ["plastico", "plástico", "saco plastico"],
         "Espelho de Sinalizacao": ["espelho"],
     }
+    # Inclui no inventário todo recurso cujo sinônimo aparecer na frase
     inventario = [item for item, words in aliases.items() if any(w in q for w in words)]
+    # Detecta se o usuário relatou algum trauma físico
     ferido = any(w in q for w in ["ferido", "sangue", "sangramento", "corte", "fratura"])
 
-    return ScenarioContext(ambiente=ambiente, inventario=inventario, ferido=ferido)
+    # Detecta necessidades específicas citadas na pergunta (vazio = pergunta geral)
+    need_aliases = {
+        "Primeiros Socorros": ["ferido", "sangue", "sangramento", "corte", "fratura", "hipotermia", "insolacao", "insolação"],
+        "Abrigo Termico": ["abrigo", "cabana", "dormir", "frio", "calor", "sol", "chuva", "insolacao", "insolação"],
+        "Fogo": ["fogo", "fogueira", "acender", "isqueiro", "pederneira"],
+        "Agua Potavel": ["agua", "água", "beber", "sede", "desidratacao", "desidratação", "ferver", "purificar", "neve", "urina"],
+        "Sinalizacao": ["sinalizar", "sinalizacao", "sinalização", "resgate", "espelho"],
+        "Alimentacao": ["comer", "comida", "alimento", "alimentacao", "alimentação", "cogumelo", "planta", "consumir"],
+    }
+    if any(w in q for w in ["priorizar", "prioridade", "o que fazer", "oque fazer", "o que devo fazer"]):
+        necessidades_foco = []
+    else:
+        necessidades_foco = [need for need, words in need_aliases.items() if any(w in q for w in words)]
+
+    return ScenarioContext(
+        ambiente=ambiente,
+        inventario=inventario,
+        ferido=ferido,
+        necessidades_foco=necessidades_foco,
+    )
 
 
-def extract_context(query: str) -> ScenarioContext:
+def extrair_contexto(query: str) -> ScenarioContext:
     """Usa o Gemini com saída estruturada (Pydantic) ou o fallback por palavras-chave."""
-    llm = get_llm()
+    llm = obter_llm()
+    # Modo offline: pula a chamada de API e vai direto para o extrator por palavras-chave
     if llm is None:
-        return _extract_by_keywords(query)
+        return _extrair_por_palavras_chave(query)
 
     prompt = (
         "Extraia o cenário de sobrevivência da mensagem do usuário.\n"
         f"Ambientes válidos: {VALID_ENVIRONMENTS}\n"
+        f"Necessidades válidas para necessidades_foco: {VALID_NEEDS}\n"
+        "Use necessidades_foco apenas quando a pergunta focar em tópicos específicos "
+        "(ex.: insolação/calor/frio/abrigo -> 'Abrigo Termico'; água/sede/desidratação -> 'Agua Potavel'; "
+        "fogo/fogueira -> 'Fogo'; comida/plantas/cogumelos -> 'Alimentacao'; ferimento/sangramento -> 'Primeiros Socorros'). "
+        "Se a pergunta pedir prioridades gerais ou um plano amplo ('o que fazer', 'o que priorizar'), "
+        "deixe necessidades_foco como [].\n"
         f"Itens conhecidos: {KNOWN_RESOURCES}\n\n"
         f"Mensagem: {query}"
     )
     try:
+        # `with_structured_output` força o Gemini a responder já no formato ScenarioContext
         return llm.with_structured_output(ScenarioContext).invoke(prompt)
     except Exception as exc:
+        # Se a API falhar (sem internet, cota, chave inválida), não trava o sistema
         print(f"[AVISO] Falha na extração via Gemini ({exc}); usando fallback por palavras-chave.")
-        return _extract_by_keywords(query)
+        return _extrair_por_palavras_chave(query)
 
 
 # ==============================================================================
@@ -155,9 +217,11 @@ RETURN am.nome AS ameaca, am.gravidade AS gravidade, am.sintomas AS sintomas,
        g.probabilidade AS probabilidade, am.capitulo_ref AS ref;
 """
 
-# Percorre o grafo (Ambiente -> Necessidade <- Tecnica -> Recurso / Substituicao / Alerta)
+# Percorre o grafo filtrando por ambiente aplicável e necessidades em foco
 CYPHER_TECNICAS = """
 MATCH (a:Ambiente {nome: $ambiente})-[p:PRIORIZA]->(n:Necessidade)<-[:ATENDE]-(t:Tecnica)
+MATCH (t)-[:APLICAVEL_EM]->(a)
+WHERE size($necessidades) = 0 OR n.nome IN $necessidades
 OPTIONAL MATCH (t)-[req:REQUER]->(r:Recurso)
 OPTIONAL MATCH (sub:Recurso)-[s:SUBSTITUI]->(r)
 OPTIONAL MATCH (t)-[:TEM_ALERTA]->(al:AlertaRisco)
@@ -172,39 +236,59 @@ RETURN p.ordem AS ordem,
 ORDER BY ordem ASC, tecnica ASC;
 """
 
-# Busca proibições explícitas (toxicidade, fluidos proibidos, riscos do ambiente)
+# Busca proibições explícitas relevantes para o ambiente e necessidades em foco
 CYPHER_CONTRAINDICACOES = """
 MATCH (orig)-[c:CONTRAINDICADO_EM]->(dest)
-WHERE dest.nome IN ['Agua Potavel', 'Alimentacao', 'Fogo', $ambiente]
+WHERE (
+    (size($necessidades) = 0 AND dest.nome IN ['Agua Potavel', 'Alimentacao', 'Fogo', $ambiente])
+    OR (size($necessidades) > 0 AND (dest.nome IN $necessidades OR dest.nome = $ambiente))
+)
+AND NOT (orig.nome = 'Neve ou Gelo' AND $ambiente <> 'Frio Extremo')
+AND NOT (orig.nome = 'Agua do Mar' AND $ambiente <> 'Alto Mar')
 RETURN orig.nome AS item_proibido, dest.nome AS contexto, c.motivo AS motivo
 ORDER BY dest.nome ASC;
 """
 
 
-def retrieve_subgraph(context: ScenarioContext) -> Dict[str, Any]:
+def recuperar_subgrafo(context: ScenarioContext) -> Dict[str, Any]:
     """Executa as queries Cypher no Memgraph e cruza os requisitos com o inventário."""
-    driver = _get_memgraph_driver()
+    driver = _obter_driver_memgraph()
     try:
+        necessidades = list(context.necessidades_foco)
+        if context.ferido and necessidades and "Primeiros Socorros" not in necessidades:
+            necessidades.append("Primeiros Socorros")
+
+        # Executa as 4 consultas determinísticas passando o ambiente e o foco da pergunta
         with driver.session() as session:
             prioridades = [dict(r) for r in session.run(CYPHER_PRIORIDADES, ambiente=context.ambiente)]
             ameacas = [dict(r) for r in session.run(CYPHER_AMEACAS, ambiente=context.ambiente)]
-            tecnicas_raw = [dict(r) for r in session.run(CYPHER_TECNICAS, ambiente=context.ambiente)]
+            tecnicas_raw = [
+                dict(r)
+                for r in session.run(CYPHER_TECNICAS, ambiente=context.ambiente, necessidades=necessidades)
+            ]
             contraindicacoes = [
-                dict(r) for r in session.run(CYPHER_CONTRAINDICACOES, ambiente=context.ambiente)
+                dict(r)
+                for r in session.run(
+                    CYPHER_CONTRAINDICACOES, ambiente=context.ambiente, necessidades=necessidades
+                )
             ]
 
         # Cruza os recursos exigidos por cada técnica com o inventário do usuário
         inv_set = set(context.inventario)
         tecnicas = []
         for t in tecnicas_raw:
+            # Remove entradas vazias geradas pelo OPTIONAL MATCH + collect() quando não há relação
             reqs = [x for x in t["requisitos"] if x.get("recurso")]
             subs = [x for x in t["substituicoes"] if x.get("substituto")]
             alertas = [x for x in t["alertas"] if x.get("codigo")]
 
+            # Separa o que o usuário já tem do que está faltando
             presentes = [x["recurso"] for x in reqs if x["recurso"] in inv_set]
+            # Recursos do tipo "natural" (ex.: galhos, neve) existem no ambiente, não no inventário
             faltantes = [
                 x["recurso"] for x in reqs if x["recurso"] not in inv_set and x.get("tipo") != "natural"
             ]
+            # Filtra substituições úteis: ou o usuário tem o substituto, ou ele cobre um item faltante
             subs_possiveis = [s for s in subs if s["substituto"] in inv_set or s["alvo"] in faltantes]
 
             tecnicas.append(
@@ -221,6 +305,7 @@ def retrieve_subgraph(context: ScenarioContext) -> Dict[str, Any]:
                 }
             )
 
+        # Devolve o subgrafo consolidado + as queries Cypher exatas para auditoria no terminal
         return {
             "contexto": context.model_dump(),
             "prioridades": prioridades,
@@ -235,6 +320,7 @@ def retrieve_subgraph(context: ScenarioContext) -> Dict[str, Any]:
             ],
         }
     finally:
+        # Fecha a conexão Bolt mesmo se ocorrer erro em alguma consulta
         driver.close()
 
 
@@ -252,7 +338,7 @@ class SurvivalState(TypedDict):
     answer: str
 
 
-def _format_offline_answer(subgraph: Dict[str, Any]) -> str:
+def _formatar_resposta_offline(subgraph: Dict[str, Any]) -> str:
     """Monta a resposta diretamente a partir do subgrafo quando não há LLM ativo."""
     ctx = subgraph["contexto"]
     lines = [
@@ -288,38 +374,36 @@ def _format_offline_answer(subgraph: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _node_extract(state: SurvivalState) -> Dict[str, Any]:
+def _no_extrair(state: SurvivalState) -> Dict[str, Any]:
     """Nó 1 do LangGraph: extrai ambiente, inventário e estado clínico."""
-    return {"context": extract_context(state["query"])}
+    # Atualiza apenas a chave `context` do SurvivalState
+    return {"context": extrair_contexto(state["query"])}
 
 
-def _node_retrieve(state: SurvivalState) -> Dict[str, Any]:
+def _no_recuperar(state: SurvivalState) -> Dict[str, Any]:
     """Nó 2 do LangGraph: recupera o subgrafo relevante no Memgraph."""
-    return {"subgraph": retrieve_subgraph(state["context"])}
+    # Usa o `context` produzido pelo nó anterior e preenche a chave `subgraph`
+    return {"subgraph": recuperar_subgrafo(state["context"])}
 
 
-def _node_synthesize(state: SurvivalState) -> Dict[str, Any]:
+def _no_sintetizar(state: SurvivalState) -> Dict[str, Any]:
     """Nó 3 do LangGraph: sintetiza o guia sequencial restrito ao subgrafo."""
-    llm = get_llm()
+    llm = obter_llm()
     subgraph = state["subgraph"]
 
+    # Sem LLM ativo, formata a resposta diretamente dos dados do grafo
     if llm is None:
-        return {"answer": _format_offline_answer(subgraph)}
+        return {"answer": _formatar_resposta_offline(subgraph)}
 
+    # Prompt de sistema com guarda anti-alucinação: obriga o modelo a se limitar ao subgrafo
     system_prompt = (
         "Você é um Sistema Especialista de Apoio à Sobrevivência baseado no manual FM 21-76.\n"
         "REGRAS ESTRITAS:\n"
         "1. Use EXCLUSIVAMENTE os fatos, prioridades, técnicas, alertas e contraindicações do subgrafo JSON.\n"
-        "2. NÃO invente plantas, técnicas, tratamentos ou recomendações fora do subgrafo.\n"
-        "3. Se a pergunta do usuário estiver fora do domínio de sobrevivência OU exigir uma informação/técnica "
-        "que NÃO existe no subgrafo (ex.: picada de cobra, fratura, navegação por estrelas, receita, etc.), "
-        "responda claramente que NÃO consegue responder porque essa informação não consta no subgrafo recuperado "
-        "do Memgraph, indicando exatamente o que faltou na base.\n"
-        "4. Se apenas parte da pergunta estiver coberta pelo subgrafo, avise explicitamente o que não consta no "
-        "subgrafo e responda somente a parte coberta.\n"
-        "5. Quando a pergunta for respondível pelo subgrafo, organize em: (a) Ordem de Prioridades, "
-        "(b) Plano de Ação usando o inventário/substituições, (c) Alertas Críticos e Contraindicações.\n"
-        "6. Cite as referências de capítulo/página presentes no subgrafo."
+        "2. NÃO invente plantas, técnicas ou recomendações fora do subgrafo.\n"
+        "3. Organize a resposta em: (a) Ordem de Prioridades, (b) Plano de Ação usando o inventário/substituições, "
+        "(c) Alertas Críticos e Contraindicações.\n"
+        "4. Cite as referências de capítulo/página presentes no subgrafo."
     )
     user_msg = (
         f"Pergunta do usuário: {state['query']}\n\n"
@@ -329,6 +413,7 @@ def _node_synthesize(state: SurvivalState) -> Dict[str, Any]:
     try:
         resp = llm.invoke([("system", system_prompt), ("human", user_msg)])
         content = resp.content
+        # Alguns modelos do Gemini retornam uma lista de blocos estruturados em vez de string pura
         if isinstance(content, list):
             content = "\n".join(
                 block["text"] if isinstance(block, dict) and "text" in block else str(block)
@@ -337,21 +422,24 @@ def _node_synthesize(state: SurvivalState) -> Dict[str, Any]:
             )
         return {"answer": str(content)}
     except Exception as exc:
+        # Em caso de falha na API do Gemini, garante resposta usando o formatador determinístico
         print(f"[AVISO] Falha na síntese via Gemini ({exc}); usando formatador offline.")
-        return {"answer": _format_offline_answer(subgraph)}
+        return {"answer": _formatar_resposta_offline(subgraph)}
 
 
-def run_query(query: str) -> Dict[str, Any]:
+def executar_consulta(query: str) -> Dict[str, Any]:
     """Compila e executa o pipeline LangGraph para uma pergunta em linguagem natural."""
+    # Define o grafo de estados do LangGraph com fluxo linear: extract -> retrieve -> synthesize
     workflow = StateGraph(SurvivalState)
-    workflow.add_node("extract", _node_extract)
-    workflow.add_node("retrieve", _node_retrieve)
-    workflow.add_node("synthesize", _node_synthesize)
+    workflow.add_node("extract", _no_extrair)
+    workflow.add_node("retrieve", _no_recuperar)
+    workflow.add_node("synthesize", _no_sintetizar)
 
     workflow.set_entry_point("extract")
     workflow.add_edge("extract", "retrieve")
     workflow.add_edge("retrieve", "synthesize")
     workflow.add_edge("synthesize", END)
 
+    # Compila o grafo e executa passando a pergunta inicial no estado
     pipeline = workflow.compile()
     return pipeline.invoke({"query": query})

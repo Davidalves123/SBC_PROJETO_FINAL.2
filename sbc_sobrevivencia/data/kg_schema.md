@@ -25,3 +25,4 @@ Baseado no **FM 21-76 US Army Survival Manual** e modelado para **Trilha B (Graf
 | `:SUBSTITUI` | `:Recurso` -> `:Recurso` | `condicao` | Improvisação: recurso alternativo quando falta o item ideal |
 | `:CONTRAINDICADO_EM` | `:Recurso` ou `:Tecnica` -> `:Necessidade` ou `:Ameaca` ou `:Ambiente` | `motivo` | Proibições explícitas para evitar morte/intoxicação |
 | `:TEM_ALERTA` | `:Tecnica` ou `:Recurso` -> `:AlertaRisco` | — | Alertas de segurança vinculados |
+| `:APLICAVEL_EM` | `:Tecnica` -> `:Ambiente` | — | Ambientes em que a técnica é fisicamente aplicável |

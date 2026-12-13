@@ -20,8 +20,9 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from src.graphrag import run_query  # noqa: E402
+from src.graphrag import executar_consulta  # noqa: E402
 
+# Cenários prontos para demonstração rápida (podem ser escolhidos por número 1-4 ou via --exemplo)
 EXEMPLOS = [
     (
         "Frio intenso com canivete e garrafa plástica",
@@ -46,6 +47,7 @@ SUBSEPARADOR = "-" * 72
 
 
 def imprimir_cabecalho() -> None:
+    """Mostra o banner inicial com o provedor de LLM ativo e a URI do Memgraph."""
     provider = os.getenv("LLM_PROVIDER", "offline").upper()
     memgraph_uri = os.getenv("MEMGRAPH_URI", "bolt://localhost:7687")
     print(SEPARADOR)
@@ -56,6 +58,7 @@ def imprimir_cabecalho() -> None:
 
 
 def imprimir_exemplos() -> None:
+    """Lista os cenários de exemplo numerados e instruções de uso no modo interativo."""
     print("\nCenários de exemplo (digite o número para testar):")
     for idx, (titulo, _) in enumerate(EXEMPLOS, start=1):
         print(f"  [{idx}] {titulo}")
@@ -63,6 +66,7 @@ def imprimir_exemplos() -> None:
 
 
 def exibir_auditoria(subgraph: dict, mostrar_cypher: bool, mostrar_json: bool) -> None:
+    """Exibe os detalhes técnicos da consulta (queries Cypher e/ou subgrafo JSON)."""
     if mostrar_cypher:
         print(f"\n{SUBSEPARADOR}")
         print("QUERIES CYPHER EXECUTADAS NO MEMGRAPH")
@@ -84,24 +88,29 @@ def analisar_cenario(
     mostrar_json: bool = False,
     perguntar_auditoria: bool = False,
 ) -> None:
+    """Executa o pipeline GraphRAG para uma pergunta e imprime o resultado formatado."""
     print(f"\nConsultando cenário: {query}")
     print("Extraindo contexto, consultando Memgraph e gerando plano de ação...\n")
 
     try:
-        result = run_query(query)
+        # Dispara o fluxo LangGraph: extract -> retrieve -> synthesize
+        result = executar_consulta(query)
         ctx = result["context"]
         subgraph = result["subgraph"]
 
+        # 1. Resposta principal gerada pelo Gemini ou pelo formatador offline
         print(SEPARADOR)
         print("PLANO DE AÇÃO AUDITÁVEL")
         print(SEPARADOR)
         print(result["answer"])
 
+        # 2. Mostra exatamente o que foi extraído da frase do usuário
         print(f"\n{SUBSEPARADOR}")
         print("CONTEXTO EXTRAÍDO")
         print(SUBSEPARADOR)
         print(json.dumps(ctx.model_dump(), ensure_ascii=False, indent=2))
 
+        # 3. Destaca as contraindicações de segurança recuperadas do grafo
         contraindicacoes = subgraph.get("contraindicacoes", [])
         if contraindicacoes:
             print(f"\n{SUBSEPARADOR}")
@@ -110,6 +119,7 @@ def analisar_cenario(
             for c in contraindicacoes:
                 print(f"- [PROIBIDO] {c['item_proibido']} ({c['contexto']}): {c['motivo']}")
 
+        # 4. Exibe auditoria automática (via flags) ou pergunta ao usuário no modo interativo
         if mostrar_cypher or mostrar_json:
             exibir_auditoria(subgraph, mostrar_cypher, mostrar_json)
         elif perguntar_auditoria:
@@ -123,6 +133,7 @@ def analisar_cenario(
         print(f"\n{SEPARADOR}\n")
 
     except Exception as exc:
+        # Mensagem amigável orientando a subir/popular o Memgraph caso a conexão falhe
         print(
             f"\n[ERRO] Falha ao executar consulta: {exc}\n"
             "Verifique se o Memgraph está rodando e se o grafo foi carregado:\n"
@@ -133,6 +144,7 @@ def analisar_cenario(
 
 
 def modo_interativo(mostrar_cypher: bool, mostrar_json: bool) -> None:
+    """Loop interativo no terminal para testar exemplos ou perguntas livres."""
     imprimir_cabecalho()
     imprimir_exemplos()
 
@@ -155,6 +167,7 @@ def modo_interativo(mostrar_cypher: bool, mostrar_json: bool) -> None:
             imprimir_exemplos()
             continue
 
+        # Se o usuário digitou um número (1 a 4), usa o texto do cenário correspondente
         if entrada.isdigit():
             indice = int(entrada)
             if 1 <= indice <= len(EXEMPLOS):
@@ -169,11 +182,13 @@ def modo_interativo(mostrar_cypher: bool, mostrar_json: bool) -> None:
             query,
             mostrar_cypher=mostrar_cypher,
             mostrar_json=mostrar_json,
+            # Só pergunta se quer ver a auditoria quando nenhuma flag foi passada
             perguntar_auditoria=not (mostrar_cypher or mostrar_json),
         )
 
 
-def parse_args() -> argparse.Namespace:
+def analisar_argumentos() -> argparse.Namespace:
+    """Configura e lê os argumentos de linha de comando (CLI)."""
     parser = argparse.ArgumentParser(
         description="Sistema Especialista de Apoio à Sobrevivência (CLI / Terminal)"
     )
@@ -202,8 +217,9 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
-    args = parse_args()
+def principal() -> None:
+    """Decide entre executar um exemplo, uma query direta ou abrir o modo interativo."""
+    args = analisar_argumentos()
 
     if args.exemplo is not None:
         imprimir_cabecalho()
@@ -217,4 +233,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    principal()
