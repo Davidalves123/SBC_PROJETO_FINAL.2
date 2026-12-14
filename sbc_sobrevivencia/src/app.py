@@ -65,8 +65,24 @@ def imprimir_exemplos() -> None:
     print("  Digite sua própria situação em linguagem natural ou 'sair' para encerrar.\n")
 
 
-def exibir_auditoria(subgraph: dict, mostrar_cypher: bool, mostrar_json: bool) -> None:
-    """Exibe os detalhes técnicos da consulta (queries Cypher e/ou subgrafo JSON)."""
+def exibir_auditoria(
+    subgraph: dict,
+    mostrar_cypher: bool,
+    mostrar_json: bool,
+    mostrar_grafo: bool = False,
+) -> None:
+    """Exibe os caminhos do grafo (nós e relações), queries Cypher e/ou subgrafo JSON."""
+    if mostrar_grafo:
+        print(f"\n{SUBSEPARADOR}")
+        print("GRAFO RECUPERADO (NÓS E RELAÇÕES)")
+        print(SUBSEPARADOR)
+        caminhos = subgraph.get("caminhos_grafo", [])
+        if caminhos:
+            for linha in caminhos:
+                print(linha)
+        else:
+            print("(Nenhum nó/relação recuperado para esta consulta.)")
+
     if mostrar_cypher:
         print(f"\n{SUBSEPARADOR}")
         print("QUERIES CYPHER EXECUTADAS NO MEMGRAPH")
@@ -86,6 +102,8 @@ def analisar_cenario(
     query: str,
     mostrar_cypher: bool = False,
     mostrar_json: bool = False,
+    mostrar_auditoria: bool = False,
+    mostrar_grafo: bool = False,
     perguntar_auditoria: bool = False,
 ) -> None:
     """Executa o pipeline GraphRAG para uma pergunta e imprime o resultado formatado."""
@@ -104,31 +122,35 @@ def analisar_cenario(
         print(SEPARADOR)
         print(result["answer"])
 
-        # 2. Mostra exatamente o que foi extraído da frase do usuário
-        print(f"\n{SUBSEPARADOR}")
-        print("CONTEXTO EXTRAÍDO")
-        print(SUBSEPARADOR)
-        print(json.dumps(ctx.model_dump(), ensure_ascii=False, indent=2))
-
-        # 3. Destaca as contraindicações de segurança recuperadas do grafo
-        contraindicacoes = subgraph.get("contraindicacoes", [])
-        if contraindicacoes:
+        exibir_contexto = mostrar_auditoria or mostrar_cypher or mostrar_json or mostrar_grafo
+        if exibir_contexto:
             print(f"\n{SUBSEPARADOR}")
-            print("CONTRAINDICAÇÕES RECUPERADAS")
+            print("CONTEXTO EXTRAÍDO")
             print(SUBSEPARADOR)
-            for c in contraindicacoes:
-                print(f"- [PROIBIDO] {c['item_proibido']} ({c['contexto']}): {c['motivo']}")
+            print(json.dumps(ctx.model_dump(), ensure_ascii=False, indent=2))
 
-        # 4. Exibe auditoria automática (via flags) ou pergunta ao usuário no modo interativo
-        if mostrar_cypher or mostrar_json:
-            exibir_auditoria(subgraph, mostrar_cypher, mostrar_json)
+            contraindicacoes = subgraph.get("contraindicacoes", [])
+            if contraindicacoes:
+                print(f"\n{SUBSEPARADOR}")
+                print("CONTRAINDICAÇÕES RECUPERADAS")
+                print(SUBSEPARADOR)
+                for c in contraindicacoes:
+                    print(f"- [PROIBIDO] {c['item_proibido']} ({c['contexto']}): {c['motivo']}")
+
+            exibir_auditoria(subgraph, mostrar_cypher, mostrar_json, mostrar_grafo=mostrar_grafo)
         elif perguntar_auditoria:
             try:
-                resp = input("\nVer queries Cypher e subgrafo JSON? [s/N]: ").strip().lower()
+                resp = input("\nVer grafo (nós/relações), Cypher e JSON? [s/N]: ").strip().lower()
             except (EOFError, KeyboardInterrupt):
                 resp = ""
             if resp in {"s", "sim", "y", "yes"}:
-                exibir_auditoria(subgraph, mostrar_cypher=True, mostrar_json=True)
+                print(f"\n{SUBSEPARADOR}")
+                print("CONTEXTO EXTRAÍDO")
+                print(SUBSEPARADOR)
+                print(json.dumps(ctx.model_dump(), ensure_ascii=False, indent=2))
+                exibir_auditoria(
+                    subgraph, mostrar_cypher=True, mostrar_json=True, mostrar_grafo=True
+                )
 
         print(f"\n{SEPARADOR}\n")
 
@@ -143,7 +165,9 @@ def analisar_cenario(
         )
 
 
-def modo_interativo(mostrar_cypher: bool, mostrar_json: bool) -> None:
+def modo_interativo(
+    mostrar_cypher: bool, mostrar_json: bool, mostrar_grafo: bool = False
+) -> None:
     """Loop interativo no terminal para testar exemplos ou perguntas livres."""
     imprimir_cabecalho()
     imprimir_exemplos()
@@ -182,8 +206,9 @@ def modo_interativo(mostrar_cypher: bool, mostrar_json: bool) -> None:
             query,
             mostrar_cypher=mostrar_cypher,
             mostrar_json=mostrar_json,
+            mostrar_grafo=mostrar_grafo,
             # Só pergunta se quer ver a auditoria quando nenhuma flag foi passada
-            perguntar_auditoria=not (mostrar_cypher or mostrar_json),
+            perguntar_auditoria=not (mostrar_cypher or mostrar_json or mostrar_grafo),
         )
 
 
@@ -205,6 +230,16 @@ def analisar_argumentos() -> argparse.Namespace:
         help="Executa diretamente um dos cenários de exemplo (1 a 4).",
     )
     parser.add_argument(
+        "--grafo",
+        action="store_true",
+        help="Exibe o subgrafo formatado com os nós e relações que levaram à resposta.",
+    )
+    parser.add_argument(
+        "--auditoria",
+        action="store_true",
+        help="Exibe o contexto extraído e as contraindicações recuperadas.",
+    )
+    parser.add_argument(
         "--cypher",
         action="store_true",
         help="Exibe automaticamente as queries Cypher executadas no Memgraph.",
@@ -224,12 +259,26 @@ def principal() -> None:
     if args.exemplo is not None:
         imprimir_cabecalho()
         query = EXEMPLOS[args.exemplo - 1][1]
-        analisar_cenario(query, mostrar_cypher=args.cypher, mostrar_json=args.json)
+        analisar_cenario(
+            query,
+            mostrar_cypher=args.cypher,
+            mostrar_json=args.json,
+            mostrar_auditoria=args.auditoria,
+            mostrar_grafo=args.grafo,
+        )
     elif args.query:
         imprimir_cabecalho()
-        analisar_cenario(args.query, mostrar_cypher=args.cypher, mostrar_json=args.json)
+        analisar_cenario(
+            args.query,
+            mostrar_cypher=args.cypher,
+            mostrar_json=args.json,
+            mostrar_auditoria=args.auditoria,
+            mostrar_grafo=args.grafo,
+        )
     else:
-        modo_interativo(mostrar_cypher=args.cypher, mostrar_json=args.json)
+        modo_interativo(
+            mostrar_cypher=args.cypher, mostrar_json=args.json, mostrar_grafo=args.grafo
+        )
 
 
 if __name__ == "__main__":

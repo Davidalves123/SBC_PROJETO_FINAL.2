@@ -14,7 +14,7 @@ services:
       - MEMGRAPH="--log-level=WARNING"
     restart: unless-stopped
 
-  # Aplicação Python com LangGraph via terminal (CLI)
+  # Aplicação Python com LangGraph + Gemini via terminal (CLI)
   app:
     build: .
     container_name: sbc_sobrevivencia_app
